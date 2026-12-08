@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -40,9 +41,13 @@ type LoggingSender struct {
 	logger *slog.Logger
 }
 
-type ConsoleSender struct{}
+type ConsoleSender struct {
+	w io.Writer
+}
 
-type EmailSender struct{}
+type EmailSender struct {
+	w io.Writer
+}
 
 type TelegramSender struct{}
 
@@ -61,13 +66,29 @@ func (l LoggingSender) Send(n Notification) error {
 }
 
 func (c ConsoleSender) Send(n Notification) error {
-	fmt.Printf("[console] to %s | %s\n", n.Recipient, n.Subject)
-	return nil
+	_, err := fmt.Fprintf(c.w, "[console] to %s | %s\n", n.Recipient, n.Subject)
+	return err
+}
+
+func NewConsoleSender(w io.Writer) *ConsoleSender {
+	if w == nil {
+		w = os.Stdout
+	}
+
+	return &ConsoleSender{w: w}
 }
 
 func (e EmailSender) Send(n Notification) error {
-	fmt.Printf("[email] to %s | %s\n", n.Recipient, n.Subject)
+	fmt.Fprintf(e.w, "[email] to %s | %s\n", n.Recipient, n.Subject)
 	return nil
+}
+
+func NewEmailSender(w io.Writer) *EmailSender {
+	if w == nil {
+		w = os.Stdout
+	}
+
+	return &EmailSender{w: w}
 }
 
 func (t TelegramSender) Send(n Notification) error {
@@ -235,18 +256,39 @@ func contentType(next http.Handler) http.Handler {
 	})
 }
 
-func main() {
+func NewServer(logger *slog.Logger, senders map[string]Sender) (*Server, error) {
+	if logger == nil {
+		return nil, fmt.Errorf("Logger is required")
+	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	if len(senders) == 0 {
+		return nil, fmt.Errorf("at least one sender is required")
+	}
 
 	s := &Server{
 		notifications: map[int]Notification{},
 		logger:        logger,
-		senders: map[string]Sender{
-			"console":  LoggingSender{Sender: ConsoleSender{}, logger: logger},
-			"email":    LoggingSender{Sender: EmailSender{}, logger: logger},
-			"telegram": LoggingSender{Sender: TelegramSender{}, logger: logger},
-		},
+		senders:       senders,
+	}
+
+	return s, nil
+}
+
+func main() {
+
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	senders := map[string]Sender{
+		"console":  LoggingSender{Sender: NewConsoleSender(os.Stdout), logger: logger},
+		"email":    LoggingSender{Sender: NewEmailSender(os.Stdout), logger: logger},
+		"telegram": LoggingSender{Sender: TelegramSender{}, logger: logger},
+	}
+
+	s, err := NewServer(logger, senders)
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "server: %s\n", err)
+		os.Exit(1)
 	}
 
 	s.nextID++
