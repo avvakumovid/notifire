@@ -114,7 +114,11 @@ func (n Notification) Send() (string, string) {
 
 func (n Notification) Validate() error {
 	if n.Recipient == "" {
-		return fmt.Errorf("ПОЛУЧАТЕЛЯ НЕТ, МОЙ ДРУГ, ПРОВЕРЬ ДАННЫЕ")
+		return fmt.Errorf("recipient is required")
+	}
+
+	if n.Channel == "" {
+		return fmt.Errorf("channel is required")
 	}
 	return nil
 }
