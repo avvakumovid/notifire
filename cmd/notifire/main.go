@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"time"
+
+	"notifire/internal/notification"
+	"notifire/internal/sender"
 )
 
 const (
@@ -17,124 +19,19 @@ const (
 	appName    = "notifier"
 )
 
-var ErrNotFound = errors.New("notifications not found")
-
 type Server struct {
-	notifications map[int]Notification
+	notifications map[int]notification.Notification
 	nextID        int
 	logger        *slog.Logger
-	senders       map[string]Sender
+	senders       map[string]sender.Sender
 }
 
-type Sender interface {
-	Send(Notification) error
-}
-
-type Notification struct {
-	ID        int    `json:"id"`
-	Recipient string `json:"to"`
-	Subject   string `json:"subject"`
-	Body      string `json:"body"`
-	Channel   string `json:"channel"`
-	IsUrgent  bool   `json:"urgent"`
-}
-
-type LoggingSender struct {
-	Sender
-	logger *slog.Logger
-}
-
-type ConsoleSender struct {
-	w io.Writer
-}
-
-type EmailSender struct {
-	w io.Writer
-}
-
-type TelegramSender struct{}
-
-func (l LoggingSender) Send(n Notification) error {
-	l.logger.Info("sending", "to", n.Recipient, "channel", n.Channel)
-
-	err := l.Sender.Send(n)
-
-	if err != nil {
-		l.logger.Error("send failed", "to", n.Recipient, "error", err)
-		return err
-	}
-
-	l.logger.Info("sent", "to", n.Recipient, "channel", n.Channel)
-	return nil
-}
-
-func (c ConsoleSender) Send(n Notification) error {
-	_, err := fmt.Fprintf(c.w, "[console] to %s | %s\n", n.Recipient, n.Subject)
-	return err
-}
-
-func NewConsoleSender(w io.Writer) *ConsoleSender {
-	if w == nil {
-		w = os.Stdout
-	}
-
-	return &ConsoleSender{w: w}
-}
-
-func (e EmailSender) Send(n Notification) error {
-	fmt.Fprintf(e.w, "[email] to %s | %s\n", n.Recipient, n.Subject)
-	return nil
-}
-
-func NewEmailSender(w io.Writer) *EmailSender {
-	if w == nil {
-		w = os.Stdout
-	}
-
-	return &EmailSender{w: w}
-}
-
-func (t TelegramSender) Send(n Notification) error {
-	fmt.Printf("[telegram] to %s | %s\n", n.Recipient, n.Subject)
-	return nil
-}
-
-func (n Notification) String() string {
-	return fmt.Sprintf("Notifications{to:%s, subject:%s, channel: %s", n.Recipient, n.Subject, n.Channel)
-}
-
-func (n Notification) Format() string {
-	return fmt.Sprintf("to: %s | subject: %s | body: %s | channel: %s", n.Recipient, n.Subject, n.Body, n.Channel)
-}
-
-func (n Notification) Send() (string, string) {
-
-	message := n.Format()
-	status := "queued"
-
-	return message, status
-}
-
-func (n Notification) Validate() error {
-
-	const op = "Notification.Validate"
-
-	if n.Recipient == "" {
-		return fmt.Errorf("%s: recipient is required", op)
-	}
-
-	if n.Channel == "" {
-		return fmt.Errorf("%s: channel is required", op)
-	}
-	return nil
-}
-
-func (s *Server) findNotification(id int) (Notification, error) {
+func (s *Server) findNotification(id int) (notification.Notification, error) {
 	const op = "Server.findNotification"
 	n, ok := s.notifications[id]
 
 	if !ok {
-		return Notification{}, fmt.Errorf("%s: %w", op, ErrNotFound)
+		return notification.Notification{}, fmt.Errorf("%s: %w", op, notification.ErrNotFound)
 	}
 
 	return n, nil
@@ -145,7 +42,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listNotification(w http.ResponseWriter, r *http.Request) {
-	var all []Notification
+	var all []notification.Notification
 
 	for _, n := range s.notifications {
 		all = append(all, n)
@@ -178,7 +75,7 @@ func (s *Server) getNotification(w http.ResponseWriter, r *http.Request) {
 	n, err := s.findNotification(id)
 
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, notification.ErrNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
@@ -195,7 +92,7 @@ func (s *Server) createNotification(w http.ResponseWriter, r *http.Request) {
 
 	const op = "Server.createNotification"
 
-	var n Notification
+	var n notification.Notification
 
 	err := json.NewDecoder(r.Body).Decode(&n)
 
@@ -269,7 +166,7 @@ func contentType(next http.Handler) http.Handler {
 	})
 }
 
-func NewServer(logger *slog.Logger, senders map[string]Sender) (*Server, error) {
+func NewServer(logger *slog.Logger, senders map[string]sender.Sender) (*Server, error) {
 	const op = "NewServer"
 
 	if logger == nil {
@@ -281,7 +178,7 @@ func NewServer(logger *slog.Logger, senders map[string]Sender) (*Server, error) 
 	}
 
 	s := &Server{
-		notifications: map[int]Notification{},
+		notifications: map[int]notification.Notification{},
 		logger:        logger,
 		senders:       senders,
 	}
@@ -293,10 +190,10 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
-	senders := map[string]Sender{
-		"console":  LoggingSender{Sender: NewConsoleSender(os.Stdout), logger: logger},
-		"email":    LoggingSender{Sender: NewEmailSender(os.Stdout), logger: logger},
-		"telegram": LoggingSender{Sender: TelegramSender{}, logger: logger},
+	senders := map[string]sender.Sender{
+		"console":  sender.LoggingSender{Sender: sender.NewConsoleSender(os.Stdout), Logger: logger},
+		"email":    sender.LoggingSender{Sender: sender.NewEmailSender(os.Stdout), Logger: logger},
+		"telegram": sender.LoggingSender{Sender: sender.TelegramSender{}, Logger: logger},
 	}
 
 	s, err := NewServer(logger, senders)
@@ -308,13 +205,13 @@ func main() {
 
 	s.nextID++
 
-	s.notifications[s.nextID] = Notification{
+	s.notifications[s.nextID] = notification.Notification{
 		ID: s.nextID, Recipient: "user@gmail.com", Body: "Deploy done 1.2.0!", Subject: "deploy version 1.2.0", Channel: "email",
 	}
 
 	s.nextID++
 
-	s.notifications[s.nextID] = Notification{
+	s.notifications[s.nextID] = notification.Notification{
 		ID: s.nextID, Recipient: "user2@gmail.com", Body: "Deploy done 1.2.1!", Subject: "deploy version 1.2.1", Channel: "telegram",
 	}
 
