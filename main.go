@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,8 +14,10 @@ import (
 
 const (
 	appVersion = "0.1.0"
-	appName    = "notifire"
+	appName    = "notifier"
 )
+
+var ErrNotFound = errors.New("notifications not found")
 
 type Server struct {
 	notifications map[int]Notification
@@ -113,14 +116,28 @@ func (n Notification) Send() (string, string) {
 }
 
 func (n Notification) Validate() error {
+
+	const op = "Notification.Validate"
+
 	if n.Recipient == "" {
-		return fmt.Errorf("recipient is required")
+		return fmt.Errorf("%s: recipient is required", op)
 	}
 
 	if n.Channel == "" {
-		return fmt.Errorf("channel is required")
+		return fmt.Errorf("%s: channel is required", op)
 	}
 	return nil
+}
+
+func (s *Server) findNotification(id int) (Notification, error) {
+	const op = "Server.findNotification"
+	n, ok := s.notifications[id]
+
+	if !ok {
+		return Notification{}, fmt.Errorf("%s: %w", op, ErrNotFound)
+	}
+
+	return n, nil
 }
 
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -147,37 +164,37 @@ func (s *Server) listNotification(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getNotification(w http.ResponseWriter, r *http.Request) {
 
+	const op = "Server.getNotification "
+
 	idStr := r.PathValue("id")
 
 	id, err := strconv.Atoi(idStr)
 
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`{"error": "invalid id"}`))
+		http.Error(w, fmt.Sprintf("%s: %v", op, "invalid id"), http.StatusBadRequest)
 		return
 	}
 
-	n, ok := s.notifications[id]
-
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`{"error": "notifiction  not found!"}`))
-
-		return
-	}
-
-	js, err := json.Marshal(n)
+	n, err := s.findNotification(id)
 
 	if err != nil {
-		s.logger.Error("marshal error:", "error", err)
+		if errors.Is(err, ErrNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	w.Write(js)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(n)
+
 }
 
 func (s *Server) createNotification(w http.ResponseWriter, r *http.Request) {
+
+	const op = "Server.createNotification"
+
 	var n Notification
 
 	err := json.NewDecoder(r.Body).Decode(&n)
@@ -191,16 +208,8 @@ func (s *Server) createNotification(w http.ResponseWriter, r *http.Request) {
 	err = n.Validate()
 
 	if err != nil {
-		errResp := struct {
-			Error string `json:"error"`
-		}{
-			Error: err.Error(),
-		}
-
-		js, _ := json.Marshal(errResp)
-		w.Header().Set("Content-type", "aplication/json")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write(js)
+		err = fmt.Errorf("%s: %w", op, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -261,12 +270,14 @@ func contentType(next http.Handler) http.Handler {
 }
 
 func NewServer(logger *slog.Logger, senders map[string]Sender) (*Server, error) {
+	const op = "NewServer"
+
 	if logger == nil {
-		return nil, fmt.Errorf("Logger is required")
+		return nil, fmt.Errorf("%s: Logger is required", op)
 	}
 
 	if len(senders) == 0 {
-		return nil, fmt.Errorf("at least one sender is required")
+		return nil, fmt.Errorf("%s: at least one sender is required", op)
 	}
 
 	s := &Server{
